@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NOPA - Tab Sync</title>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            width: 100vw;
+            height: 100vh;
+            background: #ffffff;
+            font-family: 'Space Mono', monospace;
+            cursor: none;
+            overflow: hidden;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        .ui-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+
+        .tab-count {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            font-size: 10px;
+            color: #ff2f92;
+            font-weight: bold;
+            letter-spacing: 1px;
+        }
+
+        .tab-id {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            font-size: 10px;
+            color: rgba(255, 47, 146, 0.3);
+            letter-spacing: 0.5px;
+        }
+
+        .max-message {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 24px;
+            color: #ff2f92;
+            text-align: center;
+            animation: fadeInOut 2s ease-in-out infinite;
+        }
+
+        @keyframes fadeInOut {
+            0%, 100% { opacity: 0.3; }
+            50% { opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas"></canvas>
+    <div class="ui-container">
+        <div class="tab-count" id="tabCount">01 / 03</div>
+        <div class="tab-id" id="tabId">ID: 0000</div>
+    </div>
+
+    <script>
+        // ========== 상태 관리 ==========
+        const state = {
+            tabId: null,
+            tabs: [],
+            canvasWidth: 0,
+            canvasHeight: 0,
+            mouseX: 0,
+            mouseY: 0,
+            otherMousePositions: {}, // {tabId: {x, y, lastUpdate}}
+            circles: [], // {tabId, x, y, radius, joinedAt, animProgress}
+            ripples: [], // {x, y, createdAt, lifetime}
+            isMaxTab: false,
+            animationIds: {} // {tabId: timeoutId}
+        };
+
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+
+        // ========== 초기화 ==========
+        function initializeTab() {
+            state.tabId = generateTabId();
+            state.canvasWidth = canvas.width = window.innerWidth;
+            state.canvasHeight = canvas.height = window.innerHeight;
+
+            const tabs = getTabsFromStorage();
+
+            if (tabs.length >= 3) {
+                state.isMaxTab = true;
+                showMaxMessage();
+            } else {
+                tabs.push({ id: state.tabId, joinedAt: Date.now() });
+                saveTabsToStorage(tabs);
+                broadcastStorageEvent('tabAdded', state.tabId);
+            }
+
+            updateUI();
+            loadTabsFromStorage();
+            setupEventListeners();
+            animationLoop();
+        }
+
+        function generateTabId() {
+            return Math.random().toString(36).substring(2, 6).toUpperCase();
+        }
+
+        function getTabsFromStorage() {
+            try {
+                const tabs = JSON.parse(localStorage.getItem('nopa_tabs') || '[]');
+                return Array.isArray(tabs) ? tabs : [];
+            } catch {
+                return [];
+            }
+        }
+
+        function saveTabsToStorage(tabs) {
+            localStorage.setItem('nopa_tabs', JSON.stringify(tabs));
+        }
+
+        function broadcastStorageEvent(type, tabId, x = 0, y = 0) {
+            const event = {
+                tabId,
+                type,
+                x,
+                y,
+                ts: Date.now()
+            };
+            localStorage.setItem('nopa_event', JSON.stringify(event));
+        }
+
+        // ========== 탭 관리 ==========
+        function loadTabsFromStorage() {
+            const tabs = getTabsFromStorage();
+            state.tabs = tabs;
+            updateCircles();
+        }
+
+        function updateCircles() {
+            const tabCount = state.tabs.length;
+            state.circles = [];
+
+            if (tabCount === 0) return;
+
+            if (tabCount === 1) {
+                state.circles.push({
+                    tabId: state.tabs[0].id,
+                    x: state.canvasWidth / 2,
+                    y: state.canvasHeight / 2,
+                    radius: 120,
+                    joinedAt: state.tabs[0].joinedAt,
+                    animProgress: 1,
+                    rings: 5
+                });
+            } else if (tabCount === 2) {
+                const centerX = state.canvasWidth / 2;
+                const centerY = state.canvasHeight / 2;
+                const r = 120;
+                const distance = r + r * 0.75;
+
+                state.circles.push({
+                    tabId: state.tabs[0].id,
+                    x: centerX - distance / 2,
+                    y: centerY,
+                    radius: r,
+                    joinedAt: state.tabs[0].joinedAt,
+                    animProgress: 1,
+                    rings: 6
+                });
+
+                state.circles.push({
+                    tabId: state.tabs[1].id,
+                    x: centerX + distance / 2,
+                    y: centerY,
+                    radius: r,
+                    joinedAt: state.tabs[1].joinedAt,
+                    animProgress: 1,
+                    rings: 6
+                });
+            } else if (tabCount === 3) {
+                const centerX = state.canvasWidth / 2;
+                const centerY = state.canvasHeight / 2;
+                const r = 120;
+                const distance = r + r * 0.75;
+                const angle = (Math.PI * 2) / 3;
+
+                for (let i = 0; i < 3; i++) {
+                    const x = centerX + distance * Math.cos(i * angle - Math.PI / 2);
+                    const y = centerY + distance * Math.sin(i * angle - Math.PI / 2);
+
+                    state.circles.push({
+                        tabId: state.tabs[i].id,
+                        x,
+                        y,
+                        radius: r,
+                        joinedAt: state.tabs[i].joinedAt,
+                        animProgress: 1,
+                        rings: 7
+                    });
+                }
+            }
+        }
+
+        function updateUI() {
+            const tabCount = state.tabs.length;
+            const countDisplay = String(tabCount).padStart(2, '0');
+            document.getElementById('tabCount').textContent = `${countDisplay} / 03`;
+            document.getElementById('tabId').textContent = `ID: ${state.tabId}`;
+        }
+
+        function showMaxMessage() {
+            const msg = document.createElement('div');
+            msg.className = 'max-message';
+            msg.textContent = 'MAX';
+            document.querySelector('.ui-container').appendChild(msg);
+        }
+
+        // ========== Canvas 렌더링 ==========
+        function clearCanvas() {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, state.canvasWidth, state.canvasHeight);
+        }
+
+        function drawConcentriCircles(circle, tabCount) {
+            const { x, y, radius, rings } = circle;
+            const ringWidth = radius / rings;
+
+            // 색상 정의
+            let colors = ['#ff2f92', '#ffffff'];
+            if (tabCount >= 2) {
+                colors = ['#ff2f92', '#00e8d0', '#ffffff'];
+            }
+
+            // 동심원 그리기
+            for (let i = 0; i < rings; i++) {
+                const r = (i + 1) * ringWidth;
+                const colorIndex = i % colors.length;
+
+                ctx.fillStyle = colors[colorIndex];
+                ctx.beginPath();
+                ctx.arc(x, y, r, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 탭 3개: 레오파드 패턴 추가
+            if (tabCount === 3) {
+                drawLeopardPattern(x, y, radius);
+            }
+
+            // pulse 애니메이션 (탭 1개일 때)
+            if (tabCount === 1) {
+                const pulse = Math.sin(Date.now() / 1000) * 3 + 3;
+                ctx.strokeStyle = 'rgba(255, 47, 146, 0.2)';
+                ctx.lineWidth = pulse;
+                ctx.beginPath();
+                ctx.arc(x, y, radius + 10, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+        }
+
+        function drawLeopardPattern(x, y, radius) {
+            const innerRadius = radius * 0.4;
+            const spotCount = 12;
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(x, y, innerRadius, 0, Math.PI * 2);
+            ctx.clip();
+
+            // 레오파드 스팟 그리기
+            for (let i = 0; i < spotCount; i++) {
+                const angle = (i / spotCount) * Math.PI * 2;
+                const dist = innerRadius * 0.6 + Math.random() * innerRadius * 0.3;
+                const spotX = x + Math.cos(angle) * dist;
+                const spotY = y + Math.sin(angle) * dist;
+
+                const spotRadius = 8 + Math.random() * 3;
+                const spotColor = Math.random() > 0.5 ? '#ff2f92' : '#00e8d0';
+
+                ctx.fillStyle = spotColor;
+                ctx.beginPath();
+                ctx.ellipse(spotX, spotY, spotRadius, spotRadius * 0.6, Math.random() * Math.PI, 0, Math.PI * 2);
+                ctx.fill();
+
+                // 작은 타원 추가
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+                ctx.beginPath();
+                ctx.ellipse(spotX + 2, spotY - 2, spotRadius * 0.4, spotRadius * 0.3, Math.random() * Math.PI, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            ctx.restore();
+        }
+
+        function drawRipples() {
+            const now = Date.now();
+            state.ripples = state.ripples.filter(r => now - r.createdAt < r.lifetime);
+
+            state.ripples.forEach(ripple => {
+                const progress = (now - ripple.createdAt) / ripple.lifetime;
+                const maxRadius = 150;
+                const currentRadius = maxRadius * progress;
+                const opacity = 1 - progress;
+
+                ctx.strokeStyle = `rgba(255, 47, 146, ${opacity * 0.6})`;
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.arc(ripple.x, ripple.y, currentRadius, 0, Math.PI * 2);
+                ctx.stroke();
+            });
+        }
+
+        function drawOtherMousePositions() {
+            for (const tabId in state.otherMousePositions) {
+                const { x, y } = state.otherMousePositions[tabId];
+                ctx.fillStyle = 'rgba(0, 232, 208, 0.4)';
+                ctx.beginPath();
+                ctx.arc(x, y, 4, 0, Math.PI * 2);
+                ctx.fill();
+            }
+        }
+
+        // ========== 애니메이션 ==========
+        function animationLoop() {
+            clearCanvas();
+
+            // 원 그리기
+            state.circles.forEach(circle => {
+                drawConcentriCircles(circle, state.tabs.length);
+            });
+
+            // Ripple 그리기
+            drawRipples();
+
+            // 다른 탭의 마우스 위치 표시
+            drawOtherMousePositions();
+
+            // 커스텀 커서 그리기
+            ctx.fillStyle = '#ff2f92';
+            ctx.beginPath();
+            ctx.arc(state.mouseX, state.mouseY, 4, 0, Math.PI * 2);
+            ctx.fill();
+
+            requestAnimationFrame(animationLoop);
+        }
+
+        // ========== 이벤트 리스너 ==========
+        function setupEventListeners() {
+            // 마우스 움직임
+            let lastMouseEvent = 0;
+            document.addEventListener('mousemove', (e) => {
+                state.mouseX = e.clientX;
+                state.mouseY = e.clientY;
+
+                const now = Date.now();
+                if (now - lastMouseEvent > 50) {
+                    broadcastStorageEvent('mouseMove', state.tabId, state.mouseX, state.mouseY);
+                    lastMouseEvent = now;
+                }
+            });
+
+            // 클릭 이벤트
+            document.addEventListener('click', (e) => {
+                if (state.isMaxTab) return;
+
+                broadcastStorageEvent('click', state.tabId, e.clientX, e.clientY);
+                triggerRipple(e.clientX, e.clientY);
+            });
+
+            // storage 이벤트 (다른 탭에서의 변화)
+            window.addEventListener('storage', (e) => {
+                if (e.key === 'nopa_tabs') {
+                    loadTabsFromStorage();
+                    updateUI();
+                } else if (e.key === 'nopa_event') {
+                    handleRemoteEvent(JSON.parse(e.newValue));
+                }
+            });
+
+            // 탭 닫힐 때
+            window.addEventListener('beforeunload', () => {
+                if (!state.isMaxTab && state.tabId) {
+                    const tabs = getTabsFromStorage();
+                    const filtered = tabs.filter(t => t.id !== state.tabId);
+                    saveTabsToStorage(filtered);
+                    broadcastStorageEvent('tabClosed', state.tabId);
+                }
+            });
+
+            // 윈도우 리사이즈
+            window.addEventListener('resize', () => {
+                state.canvasWidth = canvas.width = window.innerWidth;
+                state.canvasHeight = canvas.height = window.innerHeight;
+                updateCircles();
+            });
+        }
+
+        function handleRemoteEvent(event) {
+            if (state.isMaxTab) return;
+
+            const { type, tabId, x, y, ts } = event;
+
+            if (type === 'mouseMove' && tabId !== state.tabId) {
+                const randomDelay = 50 + Math.random() * 50;
+                setTimeout(() => {
+                    state.otherMousePositions[tabId] = { x, y, lastUpdate: Date.now() };
+                }, randomDelay);
+            } else if (type === 'click') {
+                const delay = 60 + Math.random() * 120;
+                setTimeout(() => {
+                    triggerRipple(x, y);
+                }, delay);
+            } else if (type === 'tabAdded' && tabId !== state.tabId) {
+                // 지연 후 탭 목록 동기화
+                setTimeout(() => {
+                    loadTabsFromStorage();
+                    updateUI();
+                }, 100);
+            }
+        }
+
+        function triggerRipple(x, y) {
+            state.ripples.push({
+                x,
+                y,
+                createdAt: Date.now(),
+                lifetime: 600
+            });
+        }
+
+        // 초기화 시작
+        window.addEventListener('DOMContentLoaded', initializeTab);
+
+        // 페이지 이미 로드된 경우
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initializeTab);
+        } else {
+            initializeTab();
+        }
+    </script>
+</body>
+</html>
